@@ -8,7 +8,6 @@ import com.ai.assistance.operit.data.model.ToolPrompt
 import com.ai.assistance.operit.util.AppLogger
 import com.ai.assistance.operit.util.ChatMarkupRegex
 import com.ai.assistance.operit.util.ChatUtils
-import java.security.MessageDigest
 import java.util.Base64
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody
@@ -88,24 +87,6 @@ open class OpenAIResponsesProvider(
         return createJsonRequestBody(jsonObject.toString())
     }
 
-    override fun customizeFinalRequestObject(
-        requestObject: JSONObject,
-        messagesArray: JSONArray,
-        toolsJson: String?
-    ) {
-        if (!shouldAttachPromptCacheKey()) {
-            return
-        }
-
-        if (requestObject.has("prompt_cache_key")) {
-            return
-        }
-
-        val promptCacheKey = buildPromptCacheKey(messagesArray, toolsJson) ?: return
-        requestObject.put("prompt_cache_key", promptCacheKey)
-        AppLogger.d("AIService", "Responses API自动附加prompt_cache_key: $promptCacheKey")
-    }
-
     private fun applyResponsesReasoningEffort(
         context: Context,
         requestJson: JSONObject,
@@ -121,74 +102,6 @@ open class OpenAIResponsesProvider(
             enableThinking = enableThinking,
             optionId = thinkingOptionId,
         )
-    }
-
-    private fun shouldAttachPromptCacheKey(): Boolean {
-        return responsesProviderType == ApiProviderType.OPENAI_RESPONSES
-    }
-
-    private fun buildPromptCacheKey(
-        messagesArray: JSONArray,
-        toolsJson: String?
-    ): String? {
-        if (messagesArray.length() == 0 && toolsJson.isNullOrBlank()) {
-            return null
-        }
-
-        val anchorParts = mutableListOf<String>()
-        var assistantOrToolSeen = false
-
-        for (i in 0 until messagesArray.length()) {
-            val message = messagesArray.optJSONObject(i) ?: continue
-            val role = message.optString("role", "")
-            if (role.isEmpty()) {
-                continue
-            }
-
-            if (role == "assistant" || role == "tool") {
-                assistantOrToolSeen = true
-                break
-            }
-
-            if (role == "system" || role == "developer") {
-                anchorParts.add("$role:${message.opt("content")}")
-                continue
-            }
-
-            if (role == "user") {
-                anchorParts.add("$role:${message.opt("content")}")
-                break
-            }
-        }
-
-        if (anchorParts.isEmpty() && assistantOrToolSeen) {
-            val firstMessage = messagesArray.optJSONObject(0)
-            if (firstMessage != null) {
-                anchorParts.add(
-                    "${firstMessage.optString("role", "unknown")}:${firstMessage.opt("content")}"
-                )
-            }
-        }
-
-        val digestInput =
-            buildString {
-                append("operit:responses_prompt_cache:v1")
-                append("|model=").append(modelName)
-                append("|toolCall=").append(enableToolCall)
-                if (!toolsJson.isNullOrBlank()) {
-                    append("|tools=").append(toolsJson)
-                }
-                anchorParts.forEach { part ->
-                    append("|anchor=").append(part)
-                }
-            }
-
-        val digest =
-            MessageDigest.getInstance("SHA-256")
-                .digest(digestInput.toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
-
-        return "operit_resp_${digest.take(48)}"
     }
 }
 

@@ -57,6 +57,13 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
         "-DCMAKE_C_COMPILER=${OPERIT_MNN_HOST_C_COMPILER}"
         "-DCMAKE_CXX_COMPILER=${OPERIT_MNN_HOST_CXX_COMPILER}"
     )
+elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    # Android's toolchain exports its compilers through CC/CXX. The host flatc
+    # must use Apple's compiler shims; NDK's linker cannot read current macOS SDKs.
+    list(APPEND OPERIT_MNN_FLATC_CMAKE_ARGS
+        "-DCMAKE_C_COMPILER=/usr/bin/clang"
+        "-DCMAKE_CXX_COMPILER=/usr/bin/clang++"
+    )
 endif()
 
 if(NOT CMAKE_HOST_WIN32)

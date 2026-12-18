@@ -42,6 +42,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import com.ai.assistance.operit.api.chat.llmprovider.MediaLinkParser
@@ -147,19 +148,26 @@ open class OpenAIProvider(
         attemptNumber: Int = 1
     ) {
         val parsed = OpenAIResponsesPayloadAdapter.parseUsageCounts(usage) ?: return
+        val reportedUsage = if (useResponsesApi) {
+            com.ai.assistance.operit.data.stats.ProviderUsageNormalizer.openAiResponses(usage)
+        } else {
+            com.ai.assistance.operit.data.stats.ProviderUsageNormalizer.openAiChatCompletions(usage)
+        }
         tokenCacheManager.updateActualTokens(parsed.actualInputTokens, parsed.cachedInputTokens)
         tokenCacheManager.setOutputTokens(parsed.outputTokens)
+        // UI estimates use non-null counters; only the normalized snapshot distinguishes
+        // a missing cache breakdown from a cache miss confirmed by the upstream service.
+        AppLogger.d(
+            "AIService",
+            "OpenAI上游实际用量: attempt=$attemptNumber, input=${reportedUsage?.totalInputTokens}, cached=${reportedUsage?.cachedInputTokens}, uncached=${reportedUsage?.uncachedInputTokens}, output=${reportedUsage?.outputTokens}"
+        )
         onTokensUpdated(
             parsed.totalInputTokens,
             parsed.cachedInputTokens,
             tokenCacheManager.outputTokenCount
         )
         onUsageReported?.invoke(
-            if (useResponsesApi) {
-                com.ai.assistance.operit.data.stats.ProviderUsageNormalizer.openAiResponses(usage)
-            } else {
-                com.ai.assistance.operit.data.stats.ProviderUsageNormalizer.openAiChatCompletions(usage)
-            } ?: return,
+            reportedUsage ?: return,
             attemptNumber
         )
     }
@@ -600,7 +608,22 @@ open class OpenAIProvider(
     }
 
     protected fun createJsonRequestBody(jsonString: String): RequestBody {
-        return jsonString.toByteArray(Charsets.UTF_8).toRequestBody(JSON)
+        val body = jsonString.toByteArray(Charsets.UTF_8).toRequestBody(JSON)
+        if (!OpenAiPromptCachePolicy.supports(providerType)) return body
+        val requestJson = JSONObject(jsonString)
+        val promptCacheKey = (requestJson.opt("prompt_cache_key") as? String)?.takeIf { it.isNotBlank() }
+        return PromptCacheRequestBody(body, promptCacheKey)
+    }
+
+    // Carry the final serialized key with its own request body. Reading a Provider field here
+    // would let concurrent chats overwrite each other's gateway routing identity.
+    private class PromptCacheRequestBody(
+        private val delegate: RequestBody,
+        val promptCacheKey: String?,
+    ) : RequestBody() {
+        override fun contentType(): MediaType? = delegate.contentType()
+        override fun contentLength(): Long = delegate.contentLength()
+        override fun writeTo(sink: BufferedSink) = delegate.writeTo(sink)
     }
 
     /**
@@ -617,7 +640,10 @@ open class OpenAIProvider(
         val jsonObject = JSONObject()
         jsonObject.put("model", modelName)
         jsonObject.put("stream", stream) // 根据stream参数设置
-        if (stream && includeUsageInStream) {
+        // Honor an explicit disabled stream_options parameter on custom endpoints.
+        if (stream && includeUsageInStream &&
+            modelParameters.none { it.apiName == "stream_options" && !it.isEnabled }
+        ) {
             jsonObject.put("stream_options", JSONObject().put("include_usage", true))
         }
 
@@ -701,6 +727,7 @@ open class OpenAIProvider(
             }
 
         customizeFinalRequestObject(finalRequestObject, messagesArray, toolsJson)
+        OpenAiPromptCachePolicy.applyToRequest(finalRequestObject, chatHistory, providerType, modelParameters)
 
         // 使用分块日志函数记录请求体（省略过长的tools字段）
         val logJson = JSONObject(finalRequestObject.toString())
@@ -1325,7 +1352,14 @@ open class OpenAIProvider(
     fun buildToolDefinitions(toolPrompts: List<ToolPrompt>): JSONArray {
         val tools = JSONArray()
 
-        for (tool in toolPrompts) {
+        // The rendered tool prefix must stay identical when discovery returns the same set
+        // in a different order; otherwise cached conversation prefixes cannot be reused.
+        val orderedTools = if (OpenAiPromptCachePolicy.supports(providerType)) {
+            toolPrompts.sortedBy { it.name }
+        } else {
+            toolPrompts
+        }
+        for (tool in orderedTools) {
             tools.put(JSONObject().apply {
                 put("type", "function")
                 put("function", JSONObject().apply {
@@ -1871,8 +1905,19 @@ open class OpenAIProvider(
         customHeaders.forEach { (key, value) ->
             builder.addHeader(key, value)
         }
+        if (requestBody is PromptCacheRequestBody) {
+            OpenAiPromptCachePolicy.applySessionHeader(builder, requestBody.promptCacheKey)
+        }
 
         val request = builder.post(requestBody).build()
+        if (requestBody is PromptCacheRequestBody && !requestBody.promptCacheKey.isNullOrBlank()) {
+            val sessionMatchesCacheKey = request.header("X-Session-Id") ==
+                OpenAiPromptCachePolicy.sessionHeaderValue(requestBody.promptCacheKey)
+            AppLogger.d(
+                "AIService",
+                "[req=$requestTraceId] OpenAI缓存路由: sessionMatchesCacheKey=$sessionMatchesCacheKey"
+            )
+        }
         val bodyBytes = runCatching { requestBody.contentLength() }.getOrDefault(-1L)
         AppLogger.d(
             "AIService",

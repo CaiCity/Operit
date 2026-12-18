@@ -364,6 +364,7 @@ object AIServiceFactory {
                     enableToolCall = enableToolCall,
                     thinkingConfigurations = config.thinkingConfigurations,
                     thinkingOptionId = config.thinkingOptionId,
+                    includeUsageInStream = providerType == ApiProviderType.OPENAI_GENERIC,
                 )
 
             ApiProviderType.OPENAI_RESPONSES,

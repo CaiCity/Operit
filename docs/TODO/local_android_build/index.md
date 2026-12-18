@@ -37,4 +37,6 @@ terminal 和三份依赖归档已准备，WebChat、年度报告及 44 个工具
 
 ## 2026-12-18 共存版打包
 
-为避免与手机上已有应用冲突，使用现有 Clone 变体生成独立 application ID。Clone 资源覆盖桌面快捷方式目标包名，使快捷方式打开共存版自身。构建命令为 `./gradlew :app:assembleClone`，APK 输出为 `app/build/outputs/apk/clone/app-clone.apk`。
+为避免与手机上已有应用冲突，使用现有 Clone 变体生成独立 application ID。Clone 资源覆盖桌面快捷方式目标包名，使快捷方式打开共存版自身。构建命令为 `./gradlew :app:assembleClone`。
+
+本次构建约 3 分 6 秒完成。APK 位于 `app/build/outputs/apk/clone/app-clone.apk`，application ID 为 `com.ai.assistance.operit.clone`，显示名称为 `Operit Clone`，版本 `1.12.2+2` / versionCode 53，仅包含 `arm64-v8a`。文件大小 441557428 bytes，SHA-256 为 `32cfaa6a4f0db322249db68d8e9205f8090a1943e598736e0226fd6cee37d734`。APK 压缩内容完整，V2 签名验证通过，快捷方式目标包名已核对为 Clone ID。
